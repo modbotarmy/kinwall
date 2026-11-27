@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useApp } from './AppContext.tsx'
-import { api, ApiError } from './api.ts'
+import { api, ApiError, onSynced } from './api.ts'
 import { applyListOps, type Op } from './outbox.ts'
-import type { EventInstance, ItemSuggestion, List, ListCatalog, ListDetail, ListItemInput, ListGroupBy, ListItem, ListItemPriority, ListItemStep, ListKind, ListSortBy, Member, RememberedItem, BarcodeLookup } from './types.ts'
+import type { EventInstance, ItemSuggestion, List, ListCatalog, ListDetail, ListGroupBy, ListItem, ListItemPriority, ListItemStep, ListKind, ListSortBy, Member, RememberedItem, BarcodeLookup } from './types.ts'
 import { aisleOrderMap, compareAisles, compareItems, LIST_EMOJI, MEMBER_PALETTE, type AisleOrder } from './types.ts'
 import { dateKey } from './date.ts'
 import { dueLabel as itemDueLabel, eventDueMap, eventLabel } from './itemDue.ts'
@@ -29,6 +29,7 @@ import GetStuffDone from './GetStuffDone.tsx'
 import { shoppingActivity } from './liveActivity.ts'
 import { appBarcodeScanner, endAppActivity, scanBarcode, tellAppActivity, tellAppHere, wallCamera } from './native.ts'
 import { itemKey, matchItems } from './itemSuggest.ts'
+import { failedQuickAddTitles, quickAddLines, restoreFailedQuickAddText } from './listQuickAdd.ts'
 import { SWIPE_REVEAL, swipeAxis, swipeEnd, swipeOffset } from './swipe.ts'
 import { aisleGroup, canChangeItem, itemKind, listSections, listDefaultChanged, listType, reorderWithin, TYPE_LABEL, typeFields, type ItemKind, type ListType } from './listSections.ts'
 import { activeCatalogFilters, boughtLabel, CATALOG_GROUP_LABELS, CATALOG_SORT_LABELS, catalogDepartments, catalogFilterSummary, catalogStores, catalogTags, catalogView, filterCatalog, groupCatalog, placeLabel, placesFor, placesInput, scanMatch, scanTarget, setCatalogView, sortCatalog, STARTER_TAGS, tagsInput, type CatalogGroup, type CatalogSort } from './catalog.ts'
@@ -291,7 +292,7 @@ function storeAisles(suggestions: ListDetail['suggestions'], store: string | nul
   return suggestions.aisles.filter(a => a.store === store).map(a => a.aisle).sort((a, b) => compareAisles(store, a, b, order))
 }
 
-/** Quantity and, on a shopping list, Store and Aisle (with their hints): the Add item and Edit item sheets' fields. */
+/** Quantity and, on a shopping list, Store and Aisle (with their hints): the item editor's fields. */
 function ItemPlaceFields({ shopping, quantity, onQuantity, store, onStore, aisle, onAisle, aisleStore, category, lastStore, suggestions, aisleOrder }: {
   shopping: boolean; quantity: string; onQuantity: (v: string) => void; store: string; onStore: (v: string) => void; aisle: string; onAisle: (v: string) => void
   aisleStore: string | null // whose aisles the picker offers
@@ -681,7 +682,7 @@ function ScanSheet({ code, found, canSave, lists, target: suggested, checkOff, s
   const [target, setTarget] = useState(suggested)
   const [aisle, setAisle] = useState('')
   const [category, setCategory] = useState<string | null>(null) // null: the catalog's, for the name
-  const titleRef = useRef<HTMLInputElement>(null)
+  const titleRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null)
   const name = title.trim()
   const known = suggestions?.find(s => s.key === itemKey(name))
   const dept = category ?? known?.category ?? ''
@@ -1566,24 +1567,30 @@ function LeftoversSheet({ items, trip, stores, onDone, onCancel }: {
 
 /** The add field. On a shopping list it autocompletes (a combobox): up to 6 remembered names as you
  * type, with where each goes; ↑/↓ and Enter or a tap adds one straight away, Enter with none
- * highlighted adds what's typed, Escape closes the list. `above` opens it above the field (Shopping
- * mode's bottom dock, clear of the on-screen keyboard), where an empty field also offers "Buy again".
- * With onPick (the Add item sheet), a tapped suggestion fills the name instead of adding it. */
-function ItemAddField({ id, value, onChange, onAdd, onPick, suggestions, onList, inputRef, above, buyAgain, label, placeholder, autoFocus, onEscape }: {
-  id: string; value: string; onChange: (v: string) => void; onAdd: (title: string) => void; onPick?: (title: string) => void
+ * highlighted adds what's typed, Escape closes the list. */
+function ItemAddField({ id, value, onChange, onAdd, onPick, suggestions, onList, inputRef, label, placeholder, autoFocus, multiline }: {
+  id: string; value: string; onChange: (v: string) => void; onAdd: (title: string) => void | Promise<void>; onPick?: (title: string) => void
   suggestions?: ItemSuggestion[]; onList: Set<string> // keys of the open items, not suggested
-  inputRef: React.RefObject<HTMLInputElement | null>; above?: boolean; buyAgain?: boolean
-  label: string; placeholder: string; autoFocus?: boolean; onEscape?: (e: React.KeyboardEvent) => void
+  inputRef: React.RefObject<HTMLInputElement | HTMLTextAreaElement | null>
+  label: string; placeholder: string; autoFocus?: boolean; multiline?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(-1)
   const matches = open && suggestions ? matchItems(value, suggestions, onList) : []
-  const again = buyAgain && !value.trim() && suggestions ? suggestions.filter(s => s.uses > 0 && !onList.has(s.key)).slice(0, 6) : []
   const listId = `${id}-suggest`
   const pick = (title: string, tapped = false) => { setOpen(false); setActive(-1); (tapped && onPick ? onPick : onAdd)(title) }
   const hint = (s: ItemSuggestion) => [s.category ?? s.place?.aisle, s.place?.store].filter(Boolean).join(' · ')
   const keepFocus = (e: React.MouseEvent) => e.preventDefault() // a tap doesn't close the keyboard
-  const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const onPaste = multiline ? (e: React.ClipboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    const pasted = e.clipboardData.getData('text/plain')
+    if (!/[\r\n]/.test(pasted)) return
+    e.preventDefault()
+    const input = e.currentTarget
+    const start = input.selectionStart ?? input.value.length, end = input.selectionEnd ?? input.value.length
+    const combined = input.value.slice(0, start) + pasted + input.value.slice(end)
+    void onAdd(combined)
+  } : undefined
+  const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return
     if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && matches.length) {
       e.preventDefault()
@@ -1593,21 +1600,28 @@ function ItemAddField({ id, value, onChange, onAdd, onPick, suggestions, onList,
       e.preventDefault()
       pick(active >= 0 && matches[active] ? matches[active].title : value)
     } else if (e.key === 'Escape') {
-      if (matches.length) { e.stopPropagation(); setOpen(false); setActive(-1) } else onEscape?.(e)
+      if (matches.length) { e.stopPropagation(); setOpen(false); setActive(-1) }
     }
   }
   return (
-    <div className={`item-add${above ? ' above' : ''}`}>
-      <input ref={inputRef} id={id} type="text" value={value} placeholder={placeholder} aria-label={label} enterKeyHint="done" autoFocus={autoFocus} data-autofocus={autoFocus || undefined}
-        // The browser's autofill stays off (the item suggestions below replace it); the keyboard's
-        // spell check and autocorrect stay on, so a new item doesn't go in with a typo.
-        autoComplete="off" autoCorrect="on" autoCapitalize="sentences" spellCheck
-        onChange={e => { onChange(e.target.value); setOpen(true); setActive(-1) }} onKeyDown={onKeyDown}
-        onBlur={() => { setOpen(false); setActive(-1) }}
-        {...(suggestions ? {
-          role: 'combobox', 'aria-autocomplete': 'list' as const, 'aria-expanded': matches.length > 0,
-          'aria-controls': matches.length ? listId : undefined, 'aria-activedescendant': active >= 0 && matches[active] ? `${listId}-${active}` : undefined,
-        } : {})} />
+    <div className="item-add">
+      {multiline ? (
+        <textarea ref={inputRef as React.RefObject<HTMLTextAreaElement | null>} id={id} value={value} rows={Math.min(4, Math.max(1, value.split('\n').length))} placeholder={placeholder} aria-label={label} enterKeyHint="done" autoFocus={autoFocus} data-autofocus={autoFocus || undefined}
+          autoComplete="off" autoCorrect="on" autoCapitalize="sentences" spellCheck
+          onChange={e => { onChange(e.target.value); setOpen(true); setActive(-1) }} onKeyDown={onKeyDown}
+          onPaste={onPaste} onBlur={() => { setOpen(false); setActive(-1) }} />
+      ) : (
+        <input ref={inputRef as React.RefObject<HTMLInputElement | null>} id={id} type="text" value={value} placeholder={placeholder} aria-label={label} enterKeyHint="done" autoFocus={autoFocus} data-autofocus={autoFocus || undefined}
+          // The browser's autofill stays off (the item suggestions below replace it); the keyboard's
+          // spell check and autocorrect stay on, so a new item doesn't go in with a typo.
+          autoComplete="off" autoCorrect="on" autoCapitalize="sentences" spellCheck
+          onChange={e => { onChange(e.target.value); setOpen(true); setActive(-1) }} onKeyDown={onKeyDown}
+          onBlur={() => { setOpen(false); setActive(-1) }}
+          {...(suggestions ? {
+            role: 'combobox' as const, 'aria-autocomplete': 'list' as const, 'aria-expanded': matches.length > 0,
+            'aria-controls': matches.length ? listId : undefined, 'aria-activedescendant': active >= 0 && matches[active] ? `${listId}-${active}` : undefined,
+          } : {})} />
+      )}
       {matches.length > 0 && (
         <ul id={listId} role="listbox" aria-label={t('Suggestions')} className="item-suggest">
           {matches.map((s, i) => (
@@ -1619,74 +1633,7 @@ function ItemAddField({ id, value, onChange, onAdd, onPick, suggestions, onList,
           ))}
         </ul>
       )}
-      {again.length > 0 && (
-        <div className="item-again" role="group" aria-label={t('Buy again')}>
-          <span className="item-again-label" aria-hidden="true">{t('Buy again')}</span>
-          {again.map(s => <button key={s.key} type="button" className="chip" onMouseDown={keepFocus} onClick={() => pick(s.title, true)} aria-label={onPick ? s.title : t('Add {item}', { item: s.title })}>{s.title}</button>)}
-        </div>
-      )}
     </div>
-  )
-}
-
-/** Add item (shopping lists): the name with its suggestions, then where it goes and the rest. A
- * place left alone is filled in by the server from what the catalog remembers for the name (shown
- * here as a preview); on a trip the item is planned for the trip's store. Enter in the name is Add
- * another, so several items still go in quickly. Adds are queued, so they work offline too. */
-function ItemAddSheet({ listId, listName, members, suggestions, aisleOrder, onList, trip, onAdded, onClose }: {
-  listId: string; listName: string; members: Member[]; suggestions: ListDetail['suggestions']; aisleOrder: AisleOrder
-  onList: Set<string>; trip: string | null; onAdded: (op: Op | null) => void; onClose: () => void
-}) {
-  const { toast } = useApp()
-  const nameRef = useRef<HTMLInputElement>(null)
-  const [title, setTitle] = useState('')
-  const [quantity, setQuantity] = useState('')
-  const [place, setPlace] = useState<{ store: string; aisle: string | null } | null>(null) // null: from the catalog; aisle null: the same
-  const [forIds, setForIds] = useState<string[]>([])
-  const [onSale, setOnSale] = useState(false)
-  const [notes, setNotes] = useState('')
-  const known = suggestions.items?.find(s => s.key === itemKey(title))
-  const store = place?.store ?? trip ?? known?.place?.store ?? ''
-  const aisle = place?.aisle ?? (known?.place?.store === store.trim() ? known.place.aisle ?? '' : '')
-
-  const add = async (name: string, another: boolean) => {
-    const clean = name.replace(/\s+/g, ' ').trim()
-    if (!clean) return
-    const body: ListItemInput = {
-      id: crypto.randomUUID(), title: clean, quantity: quantity.trim() || null, notes: notes.trim() || null,
-      ...(place ? { store: place.store.trim() || null } : trip ? { store: trip } : {}),
-      ...(place?.aisle != null ? { aisle: place.aisle.trim() || null } : {}),
-      ...(forIds.length ? { forMemberIds: forIds } : {}), ...(onSale ? { onSale } : {}),
-    }
-    try { onAdded(await api.queueAddListItem(listId, body)) }
-    catch (e) { toast(e instanceof ApiError ? e.message : t('Could not add item'), true); return }
-    announce(t('Added {item} to {list}', { item: clean, list: listName }))
-    if (!another) return onClose()
-    setTitle(''); setQuantity(''); setForIds([]); setOnSale(false); setNotes('')
-    setPlace(p => p && { store: p.store, aisle: null }) // a store picked stays for the next one
-    nameRef.current?.focus()
-  }
-
-  return (
-    <Sheet title={t('Add item')} onClose={onClose} dirty={!!(title.trim() || quantity.trim() || notes.trim())} actions={<>
-      <button className="btn btn-secondary" onClick={() => add(title, true)} disabled={!title.trim()}>{t('Add another')}</button>
-      <button className="btn btn-primary" onClick={() => add(title, false)} disabled={!title.trim()}>{t('Add')}</button>
-    </>}>
-      <div className="field">
-        <label htmlFor={`add-name-${listId}`}>{t('Name')}</label>
-        <ItemAddField id={`add-name-${listId}`} value={title} onChange={setTitle} onAdd={x => add(x, true)} onPick={setTitle} suggestions={suggestions.items} onList={onList}
-          inputRef={nameRef} buyAgain autoFocus label={t('Name')} placeholder={t('e.g. Milk')} />
-      </div>
-      <ItemPlaceFields shopping quantity={quantity} onQuantity={setQuantity} store={store} aisle={aisle} aisleStore={store.trim() || null}
-        category={known?.category ?? ''} suggestions={suggestions} aisleOrder={aisleOrder}
-        onStore={v => setPlace({ store: v, aisle: null })} onAisle={v => setPlace({ store, aisle: v })} />
-      <MemberPicker members={members} selected={forIds} onChange={setForIds} label={t('For')} noneLabel={t('Everyone')} />
-      <SaleField id={`add-sale-${listId}`} on={onSale} onChange={setOnSale} />
-      <div className="field">
-        <label htmlFor={`add-notes-${listId}`}>{t('Notes')}</label>
-        <textarea id={`add-notes-${listId}`} className="item-notes-input" value={notes} onChange={e => setNotes(e.target.value)} />
-      </div>
-    </Sheet>
   )
 }
 
@@ -1710,7 +1657,7 @@ function ListDetailPane({ listId, lists, isPhone, shopMode, onBack, onArchivedOr
   const [scanned, setScanned] = useState<{ code: string; found: BarcodeLookup | null } | null>(null) // a new product's scan sheet
   const [gsd, setGsd] = useHashParam('gsd') // Get stuff done (GetStuffDone.tsx), over the list; in the link, so a reload reopens it
   const doing = gsd === listId
-  const inputRef = useRef<HTMLInputElement>(null)
+  const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null)
   const { upcoming, byId } = useEventWindow(refreshTick)
   const taskLink = useTaskLink(listId, refreshTick) // synced with a to-do app (TaskApps.tsx)
 
@@ -1725,6 +1672,14 @@ function ListDetailPane({ listId, lists, isPhone, shopMode, onBack, onArchivedOr
       .then(d => { if (shownList.current !== id) return; setDetail(d); setError(false); onLoaded(d.list) })
       .catch(() => { if (shownList.current === id) setError(true) })
   }
+  // If the server later refuses a queued quick add, put its text back for retry. Offline adds stay
+  // queued as usual; this only runs when sync reports a dropped operation for the open list.
+  useEffect(() => onSynced(({ dropped }) => {
+    const failed = failedQuickAddTitles(dropped, listId)
+    if (!failed.length) return
+    setDraft(current => restoreFailedQuickAddText(current, failed))
+    inputRef.current?.focus()
+  }), [listId])
   // "Shopping at": a trip in one store, kept on this device only, until Checkout (or End).
   const [trip, setTrip] = useState<string | null>(() => tripStore(listId))
   useEffect(() => { setSelectedStore(null); setShowDone(false); setTrip(tripStore(listId)) }, [listId])
@@ -1767,7 +1722,6 @@ function ListDetailPane({ listId, lists, isPhone, shopMode, onBack, onArchivedOr
   useBackClose(exitShop, shopMode) // the app's Back button: like Escape
   const freshLink = useRef(false) // shopping mode opened by a link (Siri), not come back to with Back or Forward
   const [picking, setPicking] = useState(false) // the store step
-  const [adding, setAdding] = useState(false) // the Add item sheet (shopping lists)
   const [leftovers, setLeftovers] = useState<ListItem[] | null>(null) // Checkout's "Didn't find these?" step
   const shopScroll = useRef(0) // where the aisles were, for going back to the trip
   const shopList = useRef<HTMLDivElement>(null)
@@ -1786,7 +1740,7 @@ function ListDetailPane({ listId, lists, isPhone, shopMode, onBack, onArchivedOr
     document.addEventListener('keydown', onKey)
     return () => {
       setShoppingModeList(null); holdAwake('shopping', false); shell?.removeAttribute('inert'); delete document.documentElement.dataset.fullscreenMode
-      document.removeEventListener('keydown', onKey); setAdding(false)
+      document.removeEventListener('keydown', onKey)
       setTimeout(() => document.querySelector<HTMLElement>('.list-shop-btn')?.focus({ preventScroll: true })) // back on the Shop button
     }
   }, [shopMode, listId]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -1857,18 +1811,28 @@ function ListDetailPane({ listId, lists, isPhone, shopMode, onBack, onArchivedOr
 
   // barcode: a scan saved to the catalog, so the next scan of it adds this name at once.
   // checkOff (a scan while shopping): it's already in the cart, so it's added ticked. to: another list.
-  const addItem = async (text = draft, barcode?: string, { checkOff = false, to = listId } = {}) => {
+  const addItem = async (text = draft, barcode?: string, { checkOff = false, to = listId, clearDraft = true } = {}) => {
     const title = text.trim()
     if (!title) return
-    if (text === draft) setDraft('') // from the add bar, not a scan
     const id = crypto.randomUUID() // ours, so the tick can follow the add (both queued, in order)
     try {
       const added = await api.queueAddListItem(to, { id, title, ...(barcode ? { barcode } : {}) })
       const ticked = checkOff ? await api.queueUpdateListItem(to, id, { done: true }) : null
       if (to === listId) { showQueued(added); if (checkOff) showQueued(ticked) }
     } catch (e) { toast(e instanceof ApiError ? e.message : t('Could not add item'), true); return null }
+    if (clearDraft && text === draft) setDraft(current => current === text ? '' : current)
     if (!checkOff) inputRef.current?.focus() // keep the keyboard open for the next item
     return id
+  }
+  const quickAdd = async (text = draft) => {
+    const lines = quickAddLines(text)
+    if (!lines.length) return
+    const before = draft, failed: string[] = []
+    for (const line of lines) if (!await addItem(line, undefined, { clearDraft: false })) failed.push(line)
+    // Keep any failed entries visible for retry. The quick-add control is a textarea so a pasted
+    // batch can be restored intact; if the person typed more while it was saving, leave that alone.
+    setDraft(current => current === before ? failed.join('\n') : current)
+    inputRef.current?.focus()
   }
 
   // After a scan while shopping: "Where did you find it?" for what the item is missing, its aisle at
@@ -2054,11 +2018,6 @@ function ListDetailPane({ listId, lists, isPhone, shopMode, onBack, onArchivedOr
   const activeTrip = list.kind === 'shopping' ? trip : null
   const storeLabel = activeTrip === ANY_STORE ? t('Any store') : activeTrip
   const tripAisles = tripAt ? storeAisles(suggestions, tripAt, aisleOrder) : []
-  const addSheet = adding && (
-    <ItemAddSheet listId={listId} listName={list.name} members={members} suggestions={suggestions} aisleOrder={aisleOrder} trip={tripAt}
-      onList={activeTrip ? new Set(items.map(i => itemKey(i.title))) : onList /* on a trip, ticked ones are in the cart: not offered again */}
-      onAdded={showQueued} onClose={() => setAdding(false)} />
-  )
   // A one-store trip also walks the other list type's items for that store, tagged with their list.
   const also = !tripAt ? [] : (detail.alsoAtStore ?? []).filter(i => !(checkout && !checkout.reset && checkout.ids.includes(i.id)))
   const fromTag = (item: ListItem) => {
@@ -2162,24 +2121,22 @@ function ListDetailPane({ listId, lists, isPhone, shopMode, onBack, onArchivedOr
           {!!view?.unknown.length && group(t('Aisle unknown'), view.unknown.map(i => row(i)))}
           {!!view?.other.length && group(t('At other stores'), view.other.map(i => row(i, true)), 'list-trip-other')}
         </div>
-        <div className="shop-dock">
+        {(scanBtn || tripChecked.length > 0) && (
+          <div className="shop-dock">
           <div className="shop-dock-row">
-            {scanBtn /* scan to check off (or add) without opening Add an item */}
-            <button className="btn btn-secondary shop-add-btn" onClick={() => setAdding(true)} aria-haspopup="dialog" aria-label={t('Add an item')}>
-              <PlusIcon width={18} height={18} />{!tripChecked.length && <span aria-hidden="true">{t('Add an item')}</span>}
-            </button>
+            {scanBtn /* scan to check off (or add) */}
             {tripChecked.length > 0 && (
               <button className="btn btn-primary list-checkout-btn" onClick={() => checkoutTrip()}>
                 {t('{label} ({n})', { label: tm(TRIP_DONE_LABEL), n: tripChecked.length })}
               </button>
             )}
           </div>
-        </div>
+          </div>
+        )}
         {storeSheet}
         {leftoversSheet}
         {scanSheet}
         {placeSheet}
-        {addSheet}
         {editSheet}
       </div>,
       document.body)
@@ -2219,20 +2176,16 @@ function ListDetailPane({ listId, lists, isPhone, shopMode, onBack, onArchivedOr
       </div>
       {taskLink && <TaskSyncAlert link={taskLink} />}
 
-      {list.kind !== 'shopping' && (
-        <div className="list-add-bar">
-          <ItemAddField id={`list-add-${listId}`} value={draft} onChange={setDraft} onAdd={addItem} suggestions={suggestions.items} onList={onList} inputRef={inputRef}
-            label={t('Add to {list}', { list: list.name })} placeholder={t('Add something…')} />
-          <button className="icon-btn" onClick={() => addItem()} disabled={!draft.trim()} aria-label={t('Add item')}><PlusIcon width={20} height={20} /></button>
-          {scanBtn}
-          {items.length > 0 && viewButton /* no Shop button to share a row with */}
-        </div>
-      )}
+      <div className="list-add-bar">
+        <ItemAddField id={`list-add-${listId}`} value={draft} onChange={setDraft} onAdd={quickAdd} suggestions={suggestions.items} onList={onList} inputRef={inputRef}
+          label={t('Add to {list}', { list: list.name })} placeholder={t('Add something…')} multiline />
+        <button className="icon-btn" onClick={() => void quickAdd()} disabled={!draft.trim()} aria-label={t('Add item')}><PlusIcon width={20} height={20} /></button>
+        {list.kind !== 'shopping' && <>{scanBtn}{items.length > 0 && viewButton /* no Shop button to share a row with */}</>}
+      </div>
 
-      {/* Shopping lists: Add (the Add item sheet), scan, Shop (or the trip and End), and View once there's something to view. */}
+      {/* Shopping lists: scan, Shop (or the trip and End), Catalog, and View once there's something to view. */}
       {list.kind === 'shopping' && (
         <div className="list-actions">
-          <button className={`btn ${activeTrip ? 'btn-secondary' : 'btn-primary'} list-add-btn`} onClick={() => setAdding(true)} aria-haspopup="dialog" aria-label={t('Add an item')}><PlusIcon width={18} height={18} />{t('Add')}</button>
           {scanBtn}
           {activeTrip ? <>
             <button className="btn btn-primary list-shop-btn on-trip" onClick={enterShop} aria-label={t('Shopping at {store}, {n} left. Resume shopping', { store: storeLabel ?? '', n: tripLeft })}>
@@ -2348,7 +2301,6 @@ function ListDetailPane({ listId, lists, isPhone, shopMode, onBack, onArchivedOr
       )}
 
 
-      {addSheet}
       {editSheet}
       {editList && (
         <ListEditSheet list={list} onClose={() => setEditList(false)}

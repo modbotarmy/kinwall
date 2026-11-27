@@ -1493,22 +1493,22 @@ button.month-cell .month-daynum { flex: none; }
   position: sticky; top: 0; z-index: 2; display: flex; gap: 8px; flex-shrink: 0;
   background: var(--card); padding: 2px 0 4px;
 }
-.list-add-bar input {
+.list-add-bar input, .list-add-bar textarea {
   flex: 1; min-width: 0; min-height: var(--ctl-h); padding: 0 14px; border-radius: var(--radius-sm);
   border: 2px solid var(--border); background: var(--bg-alt); color: var(--text); font-weight: 700; font-size: max(1rem, 16px); /* prevent iPhone focus zoom */
 }
+.list-add-bar textarea { height: auto; max-height: calc(var(--ctl-h) * 2); padding-block: 10px; resize: none; overflow-y: auto; line-height: 1.35; }
 .list-add-bar .icon-btn { width: var(--ctl-h); height: var(--ctl-h); background: var(--accent-strong); color: var(--accent-ink); flex-shrink: 0; }
 /* In a sheet, stick to the very top of the scroll area (over .sheet-body's 4px top padding) so rows
    scrolling underneath don't peek out between the sheet's title and the bar. */
 .sheet-body .list-add-bar { top: -4px; margin-top: -4px; padding-top: 6px; }
 /* Autocomplete: the suggestions drop below the field, or open above it (Shopping mode's dock). */
 .item-add { position: relative; flex: 1; min-width: 0; display: flex; }
-.item-suggest, .item-again {
+.item-suggest {
   position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 20; margin: 0; padding: 4px; list-style: none;
   max-height: min(45vh, 320px); overflow-y: auto; overscroll-behavior: contain;
   background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-sm); box-shadow: var(--shadow-lg);
 }
-.item-add.above .item-suggest, .item-add.above .item-again { top: auto; bottom: calc(100% + 6px); }
 .item-suggest li {
   display: flex; align-items: baseline; gap: 10px; min-height: 44px; padding: 8px 12px; border-radius: 8px; cursor: pointer;
 }
@@ -1517,11 +1517,6 @@ button.month-cell .month-daynum { flex: none; }
 .item-suggest-name { font-weight: 700; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item-suggest-hint { font-size: 0.8125rem; font-weight: 600; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 55%; }
 .manage-find { width: 100%; min-height: var(--ctl-h); padding: 0 14px; margin-bottom: 6px; border-radius: var(--radius-sm); border: 2px solid var(--border); background: var(--bg-alt); color: var(--text); font-weight: 700; }
-.item-again { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px; }
-/* In the Add item sheet, Buy again sits under the name and pushes the fields down, not over them. */
-.item-add:has(> .item-again) { flex-wrap: wrap; }
-.item-add:not(.above) > .item-again { position: static; flex-basis: 100%; margin-top: 6px; box-shadow: none; max-height: none; }
-.item-again-label { font-size: 0.78125rem; font-weight: 800; color: var(--text-dim); margin-right: 2px; }
 
 
 .list-items { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 4px; }
@@ -1735,11 +1730,8 @@ button.month-cell .month-daynum { flex: none; }
 .shop-row.done .shop-row-body, .shop-row.done .list-item-chip { opacity: 0.55; }
 .shop-dock { position: relative; z-index: 1; flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px 16px calc(var(--safe-b) + 10px); background: var(--card); border-top: 1px solid var(--border); }
 .shop-dock > * { width: 100%; max-width: calc(728px * var(--screen-k)); margin: 0 auto; }
-.shop-add { position: static; }
 .shop-dock-row { display: flex; gap: 10px; }
-.shop-add-btn { flex: none; min-height: 52px; gap: 8px; padding-inline: 18px; }
 .shop-dock-row .list-checkout-btn { flex: 1; width: auto; }
-.shop-dock-row .shop-add-btn:only-child { flex: 1; }
 .shop-store-options { display: flex; flex-direction: column; gap: 8px; }
 /* Phones in landscape: every row of height counts - name and store on one line, a slimmer dock. */
 @media (max-height: 500px) {
@@ -1747,7 +1739,7 @@ button.month-cell .month-daynum { flex: none; }
   .shop-bar-title { flex-direction: row; align-items: center; gap: 12px; }
   .shop-bar h2 { max-width: 50%; }
   .shop-dock { padding-top: 6px; padding-bottom: calc(var(--safe-b) + 6px); }
-  .shop-add-btn, .shop-dock .list-checkout-btn { min-height: 46px; }
+  .shop-dock .list-checkout-btn { min-height: 46px; }
   .shop-row { min-height: 52px; padding-block: 6px; }
 }
 .item-last-store, .item-dept-aisle { margin: -4px 0 12px; }
@@ -1760,7 +1752,6 @@ button.month-cell .month-daynum { flex: none; }
 .manage-star { font-size: 1.375rem; color: var(--text-dim); }
 .manage-star[aria-pressed="true"] { color: var(--accent-strong); }
 .list-actions .list-catalog-btn { padding: 8px 14px; }
-.list-actions .list-add-btn { gap: 6px; padding-inline: 16px; }
 .list-actions .list-scan-btn { width: 44px; height: 44px; flex: none; }
 /* With the app's 📷 there are five in a row: tighter, so a phone fits them. */
 .list-actions:has(.list-scan-btn) { gap: 6px; }

@@ -29,7 +29,7 @@ import GetStuffDone from './GetStuffDone.tsx'
 import { shoppingActivity } from './liveActivity.ts'
 import { appBarcodeScanner, endAppActivity, scanBarcode, tellAppActivity, tellAppHere, wallCamera } from './native.ts'
 import { itemKey, matchItems } from './itemSuggest.ts'
-import { failedQuickAddTitles, quickAddEnterAction, quickAddLines, restoreFailedQuickAddText } from './listQuickAdd.ts'
+import { failedQuickAddTitles, quickAddLines, quickAddSubmitAction, restoreFailedQuickAddText } from './listQuickAdd.ts'
 import { SWIPE_REVEAL, swipeAxis, swipeEnd, swipeOffset } from './swipe.ts'
 import { aisleGroup, canChangeItem, itemKind, listSections, listDefaultChanged, listType, reorderWithin, TYPE_LABEL, typeFields, type ItemKind, type ListType } from './listSections.ts'
 import { activeCatalogFilters, boughtLabel, CATALOG_GROUP_LABELS, CATALOG_SORT_LABELS, catalogDepartments, catalogFilterSummary, catalogStores, catalogTags, catalogView, filterCatalog, groupCatalog, placeLabel, placesFor, placesInput, scanMatch, scanTarget, setCatalogView, sortCatalog, STARTER_TAGS, tagsInput, type CatalogGroup, type CatalogSort } from './catalog.ts'
@@ -682,7 +682,7 @@ function ScanSheet({ code, found, canSave, lists, target: suggested, checkOff, s
   const [target, setTarget] = useState(suggested)
   const [aisle, setAisle] = useState('')
   const [category, setCategory] = useState<string | null>(null) // null: the catalog's, for the name
-  const titleRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null)
+  const titleRef = useRef<HTMLInputElement>(null)
   const name = title.trim()
   const known = suggestions?.find(s => s.key === itemKey(name))
   const dept = category ?? known?.category ?? ''
@@ -1568,15 +1568,15 @@ function LeftoversSheet({ items, trip, stores, onDone, onCancel }: {
 /** The add field. On a shopping list it autocompletes (a combobox): up to 6 remembered names as you
  * type, with where each goes; ↑/↓ and Enter or a tap adds one straight away, Enter with none
  * highlighted adds what's typed, Escape closes the list. */
-function ItemAddField({ id, value, onChange, onAdd, onPick, suggestions, onList, inputRef, label, placeholder, autoFocus, multiline }: {
+function ItemAddField({ id, value, onChange, onAdd, onPick, suggestions, onList, inputRef, label, placeholder, autoFocus, pasteLines }: {
   id: string; value: string; onChange: (v: string) => void; onAdd: (title: string) => void | Promise<void>; onPick?: (title: string) => void
   suggestions?: ItemSuggestion[]; onList: Set<string> // keys of the open items, not suggested
-  inputRef: React.RefObject<HTMLInputElement | HTMLTextAreaElement | null>
-  label: string; placeholder: string; autoFocus?: boolean; multiline?: boolean
+  inputRef: React.RefObject<HTMLInputElement | null>
+  label: string; placeholder: string; autoFocus?: boolean; pasteLines?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(-1)
-  const pendingImeEnter = useRef(false)
+  const composing = useRef(false)
   const enterHandled = useRef(false)
   const enterResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const matches = open && suggestions ? matchItems(value, suggestions, onList) : []
@@ -1584,7 +1584,7 @@ function ItemAddField({ id, value, onChange, onAdd, onPick, suggestions, onList,
   const pick = (title: string, tapped = false) => { setOpen(false); setActive(-1); (tapped && onPick ? onPick : onAdd)(title) }
   const hint = (s: ItemSuggestion) => [s.category ?? s.place?.aisle, s.place?.store].filter(Boolean).join(' · ')
   const keepFocus = (e: React.MouseEvent) => e.preventDefault() // a tap doesn't close the keyboard
-  const onPaste = multiline ? (e: React.ClipboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+  const onPaste = pasteLines ? (e: React.ClipboardEvent<HTMLInputElement>) => {
     const pasted = e.clipboardData.getData('text/plain')
     if (!/[\r\n]/.test(pasted)) return
     e.preventDefault()
@@ -1601,28 +1601,13 @@ function ItemAddField({ id, value, onChange, onAdd, onPick, suggestions, onList,
     const current = inputRef.current?.value ?? value
     pick(active >= 0 && matches[active] ? matches[active].title : current)
   }
-  const onBeforeInput = (e: React.FormEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-    const native = e.nativeEvent as InputEvent
-    const action = quickAddEnterAction({ inputType: native.inputType, isComposing: native.isComposing })
-    if (action === 'ignore') return
-    // A real line-break intent is the soft-keyboard equivalent of Enter. If an IME is still
-    // composing, stop the newline but wait until it commits before creating the item.
+  const onSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
-    if (action === 'defer') { pendingImeEnter.current = true; return }
-    pendingImeEnter.current = false
+    if (quickAddSubmitAction(composing.current) === 'defer') return
     submitEnter()
   }
-  const onCompositionEnd = () => {
-    if (!pendingImeEnter.current) return
-    pendingImeEnter.current = false
-    // Let the browser finish applying the committed composition before reading the field value.
-    setTimeout(submitEnter, 0)
-  }
-  const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-    const enterAction = quickAddEnterAction({ key: e.key, code: e.code, keyCode: e.nativeEvent.keyCode, isComposing: e.nativeEvent.isComposing })
-    if (enterAction === 'defer') { pendingImeEnter.current = true; return }
-    if (enterAction === 'submit') { e.preventDefault(); pendingImeEnter.current = false; submitEnter(); return }
-    if (e.nativeEvent.isComposing) return
+  const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || composing.current) return
     if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && matches.length) {
       e.preventDefault()
       const n = matches.length
@@ -1632,24 +1617,18 @@ function ItemAddField({ id, value, onChange, onAdd, onPick, suggestions, onList,
     }
   }
   return (
-    <div className="item-add">
-      {multiline ? (
-        <textarea ref={inputRef as React.RefObject<HTMLTextAreaElement | null>} id={id} value={value} rows={Math.min(4, Math.max(1, value.split('\n').length))} placeholder={placeholder} aria-label={label} enterKeyHint="done" autoFocus={autoFocus} data-autofocus={autoFocus || undefined}
-          autoComplete="off" autoCorrect="on" autoCapitalize="sentences" spellCheck
-          onChange={e => { onChange(e.target.value); setOpen(true); setActive(-1) }} onKeyDown={onKeyDown} onBeforeInput={onBeforeInput} onCompositionEnd={onCompositionEnd}
-          onPaste={onPaste} onBlur={() => { setOpen(false); setActive(-1) }} />
-      ) : (
-        <input ref={inputRef as React.RefObject<HTMLInputElement | null>} id={id} type="text" value={value} placeholder={placeholder} aria-label={label} enterKeyHint="done" autoFocus={autoFocus} data-autofocus={autoFocus || undefined}
-          // The browser's autofill stays off (the item suggestions below replace it); the keyboard's
-          // spell check and autocorrect stay on, so a new item doesn't go in with a typo.
-          autoComplete="off" autoCorrect="on" autoCapitalize="sentences" spellCheck
-          onChange={e => { onChange(e.target.value); setOpen(true); setActive(-1) }} onKeyDown={onKeyDown} onBeforeInput={onBeforeInput} onCompositionEnd={onCompositionEnd}
-          onBlur={() => { setOpen(false); setActive(-1) }}
-          {...(suggestions ? {
-            role: 'combobox' as const, 'aria-autocomplete': 'list' as const, 'aria-expanded': matches.length > 0,
-            'aria-controls': matches.length ? listId : undefined, 'aria-activedescendant': active >= 0 && matches[active] ? `${listId}-${active}` : undefined,
-          } : {})} />
-      )}
+    <form className="item-add" onSubmit={onSubmit}>
+      <input ref={inputRef} id={id} type="text" value={value} placeholder={placeholder} aria-label={label} enterKeyHint="done" autoFocus={autoFocus} data-autofocus={autoFocus || undefined}
+        // The browser's autofill stays off (the item suggestions below replace it); the keyboard's
+        // spell check and autocorrect stay on, so a new item doesn't go in with a typo.
+        autoComplete="off" autoCorrect="on" autoCapitalize="sentences" spellCheck
+        onChange={e => { onChange(e.target.value); setOpen(true); setActive(-1) }} onKeyDown={onKeyDown}
+        onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }}
+        onPaste={onPaste} onBlur={() => { setOpen(false); setActive(-1) }}
+        {...(suggestions ? {
+          role: 'combobox' as const, 'aria-autocomplete': 'list' as const, 'aria-expanded': matches.length > 0,
+          'aria-controls': matches.length ? listId : undefined, 'aria-activedescendant': active >= 0 && matches[active] ? `${listId}-${active}` : undefined,
+        } : {})} />
       {matches.length > 0 && (
         <ul id={listId} role="listbox" aria-label={t('Suggestions')} className="item-suggest">
           {matches.map((s, i) => (
@@ -1661,7 +1640,7 @@ function ItemAddField({ id, value, onChange, onAdd, onPick, suggestions, onList,
           ))}
         </ul>
       )}
-    </div>
+    </form>
   )
 }
 
@@ -1685,7 +1664,7 @@ function ListDetailPane({ listId, lists, isPhone, shopMode, onBack, onArchivedOr
   const [scanned, setScanned] = useState<{ code: string; found: BarcodeLookup | null } | null>(null) // a new product's scan sheet
   const [gsd, setGsd] = useHashParam('gsd') // Get stuff done (GetStuffDone.tsx), over the list; in the link, so a reload reopens it
   const doing = gsd === listId
-  const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
   const { upcoming, byId } = useEventWindow(refreshTick)
   const taskLink = useTaskLink(listId, refreshTick) // synced with a to-do app (TaskApps.tsx)
 
@@ -1857,8 +1836,7 @@ function ListDetailPane({ listId, lists, isPhone, shopMode, onBack, onArchivedOr
     if (!lines.length) return
     const before = draft, failed: string[] = []
     for (const line of lines) if (!await addItem(line, undefined, { clearDraft: false })) failed.push(line)
-    // Keep any failed entries visible for retry. The quick-add control is a textarea so a pasted
-    // batch can be restored intact; if the person typed more while it was saving, leave that alone.
+    // Keep any failed entries visible for retry; if the person typed more while it was saving, leave that alone.
     setDraft(current => current === before ? failed.join('\n') : current)
     inputRef.current?.focus()
   }
@@ -2206,7 +2184,7 @@ function ListDetailPane({ listId, lists, isPhone, shopMode, onBack, onArchivedOr
 
       <div className="list-add-bar">
         <ItemAddField id={`list-add-${listId}`} value={draft} onChange={setDraft} onAdd={quickAdd} suggestions={suggestions.items} onList={onList} inputRef={inputRef}
-          label={t('Add to {list}', { list: list.name })} placeholder={t('Add something…')} multiline />
+          label={t('Add to {list}', { list: list.name })} placeholder={t('Add something…')} pasteLines />
         <button className="icon-btn" onClick={() => void quickAdd()} disabled={!draft.trim()} aria-label={t('Add item')}><PlusIcon width={20} height={20} /></button>
         {list.kind !== 'shopping' && <>{scanBtn}{items.length > 0 && viewButton /* no Shop button to share a row with */}</>}
       </div>

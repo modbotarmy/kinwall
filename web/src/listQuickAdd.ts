@@ -3,15 +3,9 @@ export function quickAddLines(value: string): string[] {
   return value.split(/\r\n?|\n/).map(line => line.trim()).filter(Boolean)
 }
 
-/** Classify Enter signals from physical/soft keyboards and beforeinput. Composition is deferred
- * until compositionend so IMEs can commit their text before a quick add is submitted. */
-export function quickAddEnterAction(event: { key?: string; code?: string; keyCode?: number; inputType?: string; isComposing?: boolean }): 'submit' | 'defer' | 'ignore' {
-  if (event.inputType !== undefined) {
-    if (event.inputType !== 'insertLineBreak' && event.inputType !== 'insertParagraph') return 'ignore'
-    return event.isComposing ? 'defer' : 'submit'
-  }
-  if (event.key !== 'Enter' && event.code !== 'Enter') return 'ignore'
-  return event.isComposing || event.keyCode === 229 ? 'defer' : 'submit'
+/** A form submission is safe once the input method editor has finished composing text. */
+export function quickAddSubmitAction(isComposing: boolean): 'submit' | 'defer' {
+  return isComposing ? 'defer' : 'submit'
 }
 
 /** Names of queued creates the server refused for the list currently on screen. */

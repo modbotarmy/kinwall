@@ -1493,11 +1493,10 @@ button.month-cell .month-daynum { flex: none; }
   position: sticky; top: 0; z-index: 2; display: flex; gap: 8px; flex-shrink: 0;
   background: var(--card); padding: 2px 0 4px;
 }
-.list-add-bar input, .list-add-bar textarea {
+.list-add-bar input {
   flex: 1; min-width: 0; min-height: var(--ctl-h); padding: 0 14px; border-radius: var(--radius-sm);
   border: 2px solid var(--border); background: var(--bg-alt); color: var(--text); font-weight: 700; font-size: max(1rem, 16px); /* prevent iPhone focus zoom */
 }
-.list-add-bar textarea { height: auto; max-height: calc(var(--ctl-h) * 2); padding-block: 10px; resize: none; overflow-y: auto; line-height: 1.35; }
 .list-add-bar .icon-btn { width: var(--ctl-h); height: var(--ctl-h); background: var(--accent-strong); color: var(--accent-ink); flex-shrink: 0; }
 /* In a sheet, stick to the very top of the scroll area (over .sheet-body's 4px top padding) so rows
    scrolling underneath don't peek out between the sheet's title and the bar. */

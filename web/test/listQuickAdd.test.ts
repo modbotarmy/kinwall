@@ -1,20 +1,23 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { failedQuickAddTitles, quickAddEnterAction, quickAddLines, restoreFailedQuickAddText } from '../src/listQuickAdd.ts'
+import { readFileSync } from 'node:fs'
+import { failedQuickAddTitles, quickAddLines, quickAddSubmitAction, restoreFailedQuickAddText } from '../src/listQuickAdd.ts'
 
-test('quick-add submits a normal Enter and a non-composing IME line break', () => {
-  assert.equal(quickAddEnterAction({ key: 'Enter', keyCode: 13 }), 'submit')
-  assert.equal(quickAddEnterAction({ inputType: 'insertLineBreak' }), 'submit')
-  assert.equal(quickAddEnterAction({ inputType: 'insertParagraph' }), 'submit')
+test('quick-add form submits the first Enter instead of retaining a textarea line break', () => {
+  const source = readFileSync(new URL('../src/Lists.tsx', import.meta.url), 'utf8')
+  const start = source.indexOf('function ItemAddField')
+  const end = source.indexOf('\nfunction ListDetailPane', start)
+  const field = source.slice(start, end)
+  // A single-line input inside a form means a soft-keyboard Enter submits; it cannot insert the
+  // unsent newline that made the first Enter appear to do nothing in the Android textarea.
+  assert.match(field, /<form className="item-add" onSubmit=\{onSubmit\}>/)
+  assert.match(field, /<input[^>]*type="text"[^>]*enterKeyHint="done"/)
+  assert.doesNotMatch(field, /<textarea/)
+  assert.equal(quickAddSubmitAction(false), 'submit')
 })
 
-test('quick-add defers composing Enter until composition ends and ignores ordinary input', () => {
-  assert.equal(quickAddEnterAction({ key: 'Enter', keyCode: 229, isComposing: true }), 'defer')
-  assert.equal(quickAddEnterAction({ key: 'Unidentified', code: 'Enter', keyCode: 229, isComposing: true }), 'defer')
-  assert.equal(quickAddEnterAction({ key: 'Enter', isComposing: true }), 'defer')
-  assert.equal(quickAddEnterAction({ inputType: 'insertLineBreak', isComposing: true }), 'defer')
-  assert.equal(quickAddEnterAction({ inputType: 'insertText', isComposing: false }), 'ignore')
-  assert.equal(quickAddEnterAction({ key: 'a', isComposing: false }), 'ignore')
+test('quick-add form defers submission while an IME is composing', () => {
+  assert.equal(quickAddSubmitAction(true), 'defer')
 })
 
 test('quickAddLines splits pasted entries, trims whitespace and skips blank lines', () => {

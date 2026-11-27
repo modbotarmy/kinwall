@@ -6,7 +6,7 @@ export function quickAddLines(value: string): string[] {
 /** Names of queued creates the server refused for the list currently on screen. */
 export function failedQuickAddTitles(dropped: readonly { op: { method: string; path: string; body?: unknown } }[], listId: string): string[] {
   return dropped.flatMap(({ op }) => {
-    if (op.method !== 'POST' || op.path !== `api/lists/${listId}/items` || !op.body || typeof op.body !== 'object') return []
+    if (op.method !== 'POST' || op.path !== ['api', 'lists', listId, 'items'].join('/') || !op.body || typeof op.body !== 'object') return []
     const title = (op.body as { title?: unknown }).title
     return typeof title === 'string' ? [title] : []
   })

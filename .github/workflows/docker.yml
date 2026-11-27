@@ -23,11 +23,12 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository_owner }}/kinwall
-          # A called run is a push to main, so the version comes from the tag input.
+          # Prereleases get only their full version tag; stable releases keep aliases and latest.
+          flavor: latest=${{ !contains(inputs.tag || github.ref_name, '-') && (inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')) }}
           tags: |
             type=ref,event=branch,enable=${{ !inputs.tag }}
-            type=semver,pattern={{version}},value=${{ inputs.tag }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ inputs.tag }}
+            type=semver,pattern={{version}},value=${{ inputs.tag || github.ref_name }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ inputs.tag || github.ref_name }},enable=${{ !contains(inputs.tag || github.ref_name, '-') }}
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           platforms: linux/amd64,linux/arm64

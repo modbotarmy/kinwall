@@ -29,7 +29,7 @@ import GetStuffDone from './GetStuffDone.tsx'
 import { shoppingActivity } from './liveActivity.ts'
 import { appBarcodeScanner, endAppActivity, scanBarcode, tellAppActivity, tellAppHere, wallCamera } from './native.ts'
 import { itemKey, matchItems } from './itemSuggest.ts'
-import { failedQuickAddTitles, quickAddLines, restoreFailedQuickAddText } from './listQuickAdd.ts'
+import { failedQuickAddTitles, quickAddEnterAction, quickAddLines, restoreFailedQuickAddText } from './listQuickAdd.ts'
 import { SWIPE_REVEAL, swipeAxis, swipeEnd, swipeOffset } from './swipe.ts'
 import { aisleGroup, canChangeItem, itemKind, listSections, listDefaultChanged, listType, reorderWithin, TYPE_LABEL, typeFields, type ItemKind, type ListType } from './listSections.ts'
 import { activeCatalogFilters, boughtLabel, CATALOG_GROUP_LABELS, CATALOG_SORT_LABELS, catalogDepartments, catalogFilterSummary, catalogStores, catalogTags, catalogView, filterCatalog, groupCatalog, placeLabel, placesFor, placesInput, scanMatch, scanTarget, setCatalogView, sortCatalog, STARTER_TAGS, tagsInput, type CatalogGroup, type CatalogSort } from './catalog.ts'
@@ -1576,6 +1576,9 @@ function ItemAddField({ id, value, onChange, onAdd, onPick, suggestions, onList,
 }) {
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(-1)
+  const pendingImeEnter = useRef(false)
+  const enterHandled = useRef(false)
+  const enterResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const matches = open && suggestions ? matchItems(value, suggestions, onList) : []
   const listId = `${id}-suggest`
   const pick = (title: string, tapped = false) => { setOpen(false); setActive(-1); (tapped && onPick ? onPick : onAdd)(title) }
@@ -1590,15 +1593,40 @@ function ItemAddField({ id, value, onChange, onAdd, onPick, suggestions, onList,
     const combined = input.value.slice(0, start) + pasted + input.value.slice(end)
     void onAdd(combined)
   } : undefined
+  const submitEnter = () => {
+    if (enterHandled.current) return
+    enterHandled.current = true
+    if (enterResetTimer.current !== null) clearTimeout(enterResetTimer.current)
+    enterResetTimer.current = setTimeout(() => { enterHandled.current = false; enterResetTimer.current = null }, 100)
+    const current = inputRef.current?.value ?? value
+    pick(active >= 0 && matches[active] ? matches[active].title : current)
+  }
+  const onBeforeInput = (e: React.FormEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    const native = e.nativeEvent as InputEvent
+    const action = quickAddEnterAction({ inputType: native.inputType, isComposing: native.isComposing })
+    if (action === 'ignore') return
+    // A real line-break intent is the soft-keyboard equivalent of Enter. If an IME is still
+    // composing, stop the newline but wait until it commits before creating the item.
+    e.preventDefault()
+    if (action === 'defer') { pendingImeEnter.current = true; return }
+    pendingImeEnter.current = false
+    submitEnter()
+  }
+  const onCompositionEnd = () => {
+    if (!pendingImeEnter.current) return
+    pendingImeEnter.current = false
+    // Let the browser finish applying the committed composition before reading the field value.
+    setTimeout(submitEnter, 0)
+  }
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    const enterAction = quickAddEnterAction({ key: e.key, code: e.code, keyCode: e.nativeEvent.keyCode, isComposing: e.nativeEvent.isComposing })
+    if (enterAction === 'defer') { pendingImeEnter.current = true; return }
+    if (enterAction === 'submit') { e.preventDefault(); pendingImeEnter.current = false; submitEnter(); return }
     if (e.nativeEvent.isComposing) return
     if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && matches.length) {
       e.preventDefault()
       const n = matches.length
       setActive(a => (e.key === 'ArrowDown' ? (a + 1) % n : (a <= 0 ? n : a) - 1))
-    } else if (e.key === 'Enter') {
-      e.preventDefault()
-      pick(active >= 0 && matches[active] ? matches[active].title : value)
     } else if (e.key === 'Escape') {
       if (matches.length) { e.stopPropagation(); setOpen(false); setActive(-1) }
     }
@@ -1608,14 +1636,14 @@ function ItemAddField({ id, value, onChange, onAdd, onPick, suggestions, onList,
       {multiline ? (
         <textarea ref={inputRef as React.RefObject<HTMLTextAreaElement | null>} id={id} value={value} rows={Math.min(4, Math.max(1, value.split('\n').length))} placeholder={placeholder} aria-label={label} enterKeyHint="done" autoFocus={autoFocus} data-autofocus={autoFocus || undefined}
           autoComplete="off" autoCorrect="on" autoCapitalize="sentences" spellCheck
-          onChange={e => { onChange(e.target.value); setOpen(true); setActive(-1) }} onKeyDown={onKeyDown}
+          onChange={e => { onChange(e.target.value); setOpen(true); setActive(-1) }} onKeyDown={onKeyDown} onBeforeInput={onBeforeInput} onCompositionEnd={onCompositionEnd}
           onPaste={onPaste} onBlur={() => { setOpen(false); setActive(-1) }} />
       ) : (
         <input ref={inputRef as React.RefObject<HTMLInputElement | null>} id={id} type="text" value={value} placeholder={placeholder} aria-label={label} enterKeyHint="done" autoFocus={autoFocus} data-autofocus={autoFocus || undefined}
           // The browser's autofill stays off (the item suggestions below replace it); the keyboard's
           // spell check and autocorrect stay on, so a new item doesn't go in with a typo.
           autoComplete="off" autoCorrect="on" autoCapitalize="sentences" spellCheck
-          onChange={e => { onChange(e.target.value); setOpen(true); setActive(-1) }} onKeyDown={onKeyDown}
+          onChange={e => { onChange(e.target.value); setOpen(true); setActive(-1) }} onKeyDown={onKeyDown} onBeforeInput={onBeforeInput} onCompositionEnd={onCompositionEnd}
           onBlur={() => { setOpen(false); setActive(-1) }}
           {...(suggestions ? {
             role: 'combobox' as const, 'aria-autocomplete': 'list' as const, 'aria-expanded': matches.length > 0,
